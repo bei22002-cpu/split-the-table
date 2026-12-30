@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026 John Beimfohr. All rights reserved. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Split the Table — who owes what</title>
+<style>
+  :root { --bg:#1b1410; --card:#2a211c; --ink:#f6efe6; --muted:#d2c2b2; --accent:#e07a3d; --line:#4a3b32; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  header, main { width: min(1080px, calc(100% - 28px)); margin: 0 auto; }
+  header { padding: 16px 0 4px; }
+  h1 { margin:0; font-size: clamp(1.7rem, 3vw, 2.3rem); }
+  p.lead { color: var(--muted); max-width: 60ch; }
+  main { display:grid; grid-template-columns: 1fr 1fr; gap: 12px; padding-bottom: 20px; }
+  section { background: var(--card); border:1px solid var(--line); border-radius: 16px; padding: 12px; }
+  h2 { margin: 0 0 10px; font-size: 1.1rem; }
+  label { display:block; margin: 6px 0 3px; color: var(--muted); font-size: 0.9rem; }
+  input, select { width:100%; padding: 8px; border-radius: 8px; border:1px solid var(--line); background:#1b1410; color: var(--ink); font: inherit; }
+  button { border:0; background: var(--accent); color:#1b1410; font-weight:700; border-radius: 10px; padding: 9px 12px; cursor:pointer; }
+  button.ghost { background: transparent; color: var(--ink); border:1px solid var(--line); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top: 10px; }
+  .chip { display:inline-flex; gap:6px; align-items:center; background:#3a2d26; border-radius: 999px; padding: 4px 10px; margin: 4px 4px 0 0; }
+  table { width:100%; border-collapse: collapse; font-size: 0.95rem; }
+  th, td { text-align:left; padding: 6px 4px; border-bottom: 1px solid var(--line); }
+  .owed { font-size: 1.15rem; }
+  .error { color:#ffb4a2; }
+  .changed { color: var(--muted); font-size: 0.92rem; }
+  @media (max-width: 820px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Split the Table</h1>
+    <p class="lead">Add the people, add what was ordered, mark who shared each item, then see who owes what after tax and tip. Built for a group that keeps arguing over the check.</p>
+  </header>
+  <main>
+    <section>
+      <h2>People</h2>
+      <label>Name <input id="personName" maxlength="24" placeholder="Alex"></label>
+      <div class="row"><button id="addPerson" type="button">Add person</button></div>
+      <div id="people"></div>
+      <h2 style="margin-top:18px;">Item</h2>
+      <label>What was ordered <input id="itemName" maxlength="40" placeholder="Shared noodles"></label>
+      <label>Price <input id="itemPrice" type="number" min="0" step="0.01" placeholder="18.00"></label>
+      <label>Shared by</label>
+      <div id="shareBoxes"></div>
+      <div class="row"><button id="addItem" type="button">Add item</button></div>
+      <p id="formError" class="error" hidden></p>
+    </section>
+    <section>
+      <h2>Tax and tip</h2>
+      <label>Tax percent <input id="tax" type="number" min="0" step="0.1" value="8"></label>
+      <label>Tip percent <input id="tip" type="number" min="0" step="0.1" value="18"></label>
+      <h2 style="margin-top:18px;">Items</h2>
+      <div id="items"></div>
+      <h2 style="margin-top:18px;">Each share</h2>
+      <div id="shares"></div>
+      <h2 style="margin-top:18px;">Who owes whom</h2>
+      <div id="settle" class="owed"></div>
+    </section>
+  </main>
+<script>
+(function () {
+  let people = ["Alex", "Blair", "Casey"];
+  let items = [
+    { name: "Shared noodles", price: 24, share: ["Alex", "Blair", "Casey"] },
+    { name: "Casey's tea", price: 4.5, share: ["Casey"] }
+  ];
+
+  const $ = (id) => document.getElementById(id);
+  function money(n) { return "$" + n.toFixed(2); }
+  function err(text) { $("formError").hidden = !text; $("formError").textContent = text || ""; }
+
+  function renderPeople() {
+    $("people").innerHTML = people.map(p => `<span class="chip">${escapeHtml(p)} <button class="ghost" data-remove="${escapeHtml(p)}" type="button">Remove</button></span>`).join("") || "<p>Add at least two people.</p>";
+    $("shareBoxes").innerHTML = people.map(p => `<label class="chip"><input type="checkbox" value="${escapeHtml(p)}" checked> ${escapeHtml(p)}</label>`).join("");
+    $("people").querySelectorAll("[data-remove]").forEach(btn => {
+      btn.onclick = () => {
+        people = people.filter(p => p !== btn.dataset.remove);
+        items = items.map(it => ({ ...it, share: it.share.filter(p => people.includes(p)) })).filter(it => it.share.length);
+        render();
+      };
+    });
+  }
+
+  function totals() {
+    const tax = Number($("tax").value) || 0;
+    const tip = Number($("tip").value) || 0;
+    const sub = items.reduce((s, it) => s + it.price, 0);
+    const grand = sub * (1 + tax / 100) * (1 + tip / 100);
+    const owed = Object.fromEntries(people.map(p => [p, 0]));
+    items.forEach(it => {
+      if (!it.share.length) return;
+      const part = (it.price * (1 + tax / 100) * (1 + tip / 100)) / it.share.length;
+      it.share.forEach(p => { if (owed[p] != null) owed[p] += part; });
+    });
+    return { sub, grand, owed };
+  }
+
+  function settle(owed) {
+    if (people.length < 2) return "<p>Add at least two people to settle up.</p>";
+    const names = people.slice();
+    // Assume nobody has paid yet: each person owes their share to a collector.
+    // Pick the first person as the one who put the card down, a common table habit.
+    const payer = names[0];
+    const lines = names.filter(n => n !== payer).map(n => `${escapeHtml(n)} owes ${escapeHtml(payer)} ${money(owed[n] || 0)}`);
+    return `<p>${escapeHtml(payer)} put the card down.</p>` + (lines.length ? "<ul>" + lines.map(l => `<li>${l}</li>`).join("") + "</ul>" : "<p>Nothing to settle.</p>");
+  }
+
+  function render() {
+    renderPeople();
+    $("items").innerHTML = items.length ? `<table><thead><tr><th>Item</th><th>Price</th><th>Shared by</th><th></th></tr></thead><tbody>` +
+      items.map((it, i) => `<tr><td>${escapeHtml(it.name)}</td><td>${money(it.price)}</td><td>${it.share.map(escapeHtml).join(", ")}</td><td><button class="ghost" data-del="${i}" type="button">Remove</button></td></tr>`).join("") +
+      `</tbody></table>` : "<p>No items yet.</p>";
+    $("items").querySelectorAll("[data-del]").forEach(btn => {
+      btn.onclick = () => { items.splice(Number(btn.dataset.del), 1); render(); };
+    });
+    const t = totals();
+    $("shares").innerHTML = people.length ? `<table><tbody>` + people.map(p => `<tr><td>${escapeHtml(p)}</td><td>${money(t.owed[p] || 0)}</td></tr>`).join("") +
+      `<tr><td>Table total</td><td>${money(t.grand)}</td></tr></tbody></table>` : "<p>Add people to see shares.</p>";
+    $("settle").innerHTML = settle(t.owed);
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[c]));
+  }
+
+  $("addPerson").onclick = () => {
+    const name = $("personName").value.trim();
+    if (!name) return err("Type a name before adding a person.");
+    if (people.includes(name)) return err("That name is already at the table.");
+    people.push(name); $("personName").value = ""; err(""); render();
+  };
+  $("addItem").onclick = () => {
+    const name = $("itemName").value.trim();
+    const price = Number($("itemPrice").value);
+    const share = [...$("shareBoxes").querySelectorAll("input:checked")].map(i => i.value);
+    if (!name) return err("Name the item.");
+    if (!(price > 0)) return err("Price must be more than zero.");
+    if (!share.length) return err("Pick at least one person who shared the item.");
+    items.push({ name, price, share });
+    $("itemName").value = ""; $("itemPrice").value = ""; err(""); render();
+  };
+  $("tax").oninput = render;
+  $("tip").oninput = render;
+  render();
+})();
+</script>
+</body>
+</html>
